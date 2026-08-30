@@ -14,6 +14,5 @@ public interface HotelService extends Remote {
                         String checkIn,
                         String checkOut) throws RemoteException;
 
-        boolean cancelReservation(int reservationId)
-                        throws RemoteException;
+        boolean cancelReservation(int reservationId) throws RemoteException;
 }
