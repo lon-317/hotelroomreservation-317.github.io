@@ -5,19 +5,22 @@ public class Reservation implements Serializable {
     private static final long serialVersionUID = 1L;
 
     private final int id;
-    private final String customerName;
+    private final int customerId;
+    private String customerName;
     private final int roomId;
-    private final String checkIn;
-    private final String checkOut;
+    private String checkIn;
+    private String checkOut;
 
     public Reservation(
             int id,
+            int customerId,
             String customerName,
             int roomId,
             String checkIn,
             String checkOut) {
 
         this.id = id;
+        this.customerId = customerId;
         this.customerName = customerName;
         this.roomId = roomId;
         this.checkIn = checkIn;
@@ -28,8 +31,16 @@ public class Reservation implements Serializable {
         return id;
     }
 
+    public int getCustomerId() {
+        return customerId;
+    }
+
     public String getCustomerName() {
         return customerName;
+    }
+
+    public void setCustomerName(String customerName) {
+        this.customerName = customerName;
     }
 
     public int getRoomId() {
@@ -40,7 +51,15 @@ public class Reservation implements Serializable {
         return checkIn;
     }
 
+    public void setCheckIn(String checkIn) {
+        this.checkIn = checkIn;
+    }
+
     public String getCheckOut() {
         return checkOut;
+    }
+
+    public void setCheckOut(String checkOut) {
+        this.checkOut = checkOut;
     }
 }

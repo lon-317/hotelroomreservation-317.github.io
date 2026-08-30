@@ -22,6 +22,9 @@ public class HotelController {
     private static final String ADMIN_PASS = "admin123";
     private static boolean isAdminLoggedIn = false;
 
+    private static final Map<String, Integer> customerSessions = new HashMap<>();
+    private static final String CUSTOMER_SESSION_COOKIE = "c4k_customer";
+
     public static void main(String[] args) {
         try {
             hotelService = (HotelService) Naming.lookup("rmi://localhost:1099/HotelService");
@@ -31,12 +34,18 @@ public class HotelController {
             // Public Web Routes
             server.createContext("/", HotelController::handleCustomerHome);
             server.createContext("/reserve", HotelController::handleReserve);
+            server.createContext("/register", HotelController::handleCustomerRegister);
+            server.createContext("/login", HotelController::handleCustomerLogin);
+            server.createContext("/logout", HotelController::handleCustomerLogout);
+            server.createContext("/customer", HotelController::handleCustomerDashboard);
+            server.createContext("/customer/update", HotelController::handleCustomerBookingUpdate);
 
             // Admin Routes
             server.createContext("/admin", HotelController::handleAdminPanel);
             server.createContext("/admin/login", HotelController::handleAdminLogin);
             server.createContext("/admin/logout", HotelController::handleAdminLogout);
             server.createContext("/cancel", HotelController::handleCancel);
+            server.createContext("/admin/change-room", HotelController::handleRoomChange);
 
             server.setExecutor(null);
             server.start();
@@ -94,13 +103,311 @@ public class HotelController {
         return false;
     }
 
+    private static String getSessionCookie(HttpExchange exchange) {
+        String cookieHeader = exchange.getRequestHeaders().getFirst("Cookie");
+        if (cookieHeader == null || cookieHeader.isEmpty()) {
+            return null;
+        }
+
+        for (String part : cookieHeader.split(";")) {
+            String[] pair = part.trim().split("=", 2);
+            if (pair.length == 2 && CUSTOMER_SESSION_COOKIE.equals(pair[0])) {
+                return pair[1];
+            }
+        }
+        return null;
+    }
+
+    private static Integer getLoggedInCustomerId(HttpExchange exchange) {
+        String sessionId = getSessionCookie(exchange);
+        if (sessionId == null) {
+            return null;
+        }
+        return customerSessions.get(sessionId);
+    }
+
+    private static void setCustomerSession(HttpExchange exchange, int customerId) throws IOException {
+        String sessionId = "customer-" + System.currentTimeMillis() + "-" + customerId;
+        customerSessions.put(sessionId, customerId);
+        exchange.getResponseHeaders().add("Set-Cookie",
+                CUSTOMER_SESSION_COOKIE + "=" + sessionId + "; Path=/; HttpOnly");
+    }
+
+    private static void clearCustomerSession(HttpExchange exchange) throws IOException {
+        String sessionId = getSessionCookie(exchange);
+        if (sessionId != null) {
+            customerSessions.remove(sessionId);
+        }
+        exchange.getResponseHeaders().add("Set-Cookie", CUSTOMER_SESSION_COOKIE + "=; Path=/; Max-Age=0");
+    }
+
+    private static void handleCustomerRegister(HttpExchange exchange) throws IOException {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            redirect(exchange, "/login");
+            return;
+        }
+
+        Map<String, String> params = parseFormData(exchange.getRequestBody());
+        try {
+            Customer customer = hotelService.registerCustomer(
+                    params.get("username"),
+                    params.get("password"),
+                    params.get("fullName"),
+                    params.get("phone"),
+                    params.get("email"));
+
+            if (customer == null) {
+                sendResponse(exchange, 409,
+                        "<h3>Registration failed. Username may already exist or fields are missing.</h3><a href='/login'>Try again</a>");
+                return;
+            }
+
+            setCustomerSession(exchange, customer.getId());
+            redirect(exchange, "/customer");
+        } catch (Exception e) {
+            e.printStackTrace();
+            sendResponse(exchange, 500, "<h3>Server error during registration.</h3>");
+        }
+    }
+
+    private static void handleCustomerLogin(HttpExchange exchange) throws IOException {
+        if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            Map<String, String> params = parseFormData(exchange.getRequestBody());
+            try {
+                Customer customer = hotelService.loginCustomer(params.get("username"), params.get("password"));
+                if (customer == null) {
+                    sendResponse(exchange, 401,
+                            "<h3>Invalid username or password.</h3><a href='/login'>Back to login</a>");
+                    return;
+                }
+
+                setCustomerSession(exchange, customer.getId());
+                redirect(exchange, "/customer");
+                return;
+            } catch (Exception e) {
+                e.printStackTrace();
+                sendResponse(exchange, 500, "<h3>Login error.</h3>");
+                return;
+            }
+        }
+
+        String loginPage = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta charset='UTF-8'>
+                    <title>Customer Login</title>
+                    %s
+                </head>
+                <body>
+                    <div class='navbar'>
+                        <div class='navbar-brand'>🏨 C4K Hotel</div>
+                        <ul class='navbar-menu'>
+                            <li><a href='/'>Home</a></li>
+                            <li><a href='/admin'>Staff Login</a></li>
+                        </ul>
+                    </div>
+                    <div class='container' style='max-width:1000px; margin-top:40px;'>
+                        <div class='card-section' style='display:grid; grid-template-columns: repeat(auto-fit, minmax(300px,1fr)); gap:20px;'>
+                            <div>
+                                <h2>Login</h2>
+                                <form action='/login' method='POST' class='inline-form'>
+                                    <div><label>Username</label><input type='text' name='username' required></div>
+                                    <div><label>Password</label><input type='password' name='password' required></div>
+                                    <button type='submit' class='btn btn-primary'>Login</button>
+                                </form>
+                            </div>
+                            <div>
+                                <h2>Register</h2>
+                                <form action='/register' method='POST' class='inline-form'>
+                                    <div><label>Username</label><input type='text' name='username' required></div>
+                                    <div><label>Password</label><input type='password' name='password' required></div>
+                                    <div><label>Full Name</label><input type='text' name='fullName' required></div>
+                                    <div><label>Phone</label><input type='tel' name='phone' required></div>
+                                    <div><label>Email</label><input type='email' name='email' required></div>
+                                    <button type='submit' class='btn btn-primary'>Register</button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                </body>
+                </html>
+                """
+                .formatted(getSharedStyles());
+
+        sendResponse(exchange, 200, loginPage);
+    }
+
+    private static void handleCustomerLogout(HttpExchange exchange) throws IOException {
+        clearCustomerSession(exchange);
+        redirect(exchange, "/");
+    }
+
+    private static void handleCustomerDashboard(HttpExchange exchange) throws IOException {
+        Integer customerId = getLoggedInCustomerId(exchange);
+        if (customerId == null) {
+            redirect(exchange, "/login");
+            return;
+        }
+
+        Customer customer;
+        List<Reservation> reservations;
+        List<Room> rooms;
+        try {
+            customer = hotelService.getCustomer(customerId);
+            reservations = hotelService.getCustomerReservations(customerId);
+            rooms = hotelService.getRooms();
+        } catch (Exception e) {
+            sendResponse(exchange, 500, "<h3>Error loading customer bookings.</h3>");
+            return;
+        }
+
+        if (customer == null) {
+            clearCustomerSession(exchange);
+            redirect(exchange, "/login");
+            return;
+        }
+
+        StringBuilder bookingRows = new StringBuilder();
+        if (reservations.isEmpty()) {
+            bookingRows.append("<p style='color:#64748b;'>You have no bookings yet.</p>");
+        } else {
+            bookingRows.append(
+                    "<table><tr><th>Res ID</th><th>Room</th><th>Check-In</th><th>Check-Out</th><th>Action</th></tr>");
+            for (Reservation r : reservations) {
+                String roomOptions = buildRoomOptionsHtml(rooms, r.getRoomId());
+                bookingRows
+                        .append("""
+                                <tr>
+                                    <td>#%d</td>
+                                    <td>
+                                        <form action='/customer/update' method='POST' style='display:flex; gap:8px; align-items:center;'>
+                                            <input type='hidden' name='reservationId' value='%d'>
+                                            <select name='newRoomId' style='padding:6px 10px; border:1px solid #cbd5e1; border-radius:6px;'>
+                                                %s
+                                            </select>
+                                            <button type='submit' class='btn btn-primary' style='width:auto; padding:8px 12px;'>Change Room</button>
+                                        </form>
+                                    </td>
+                                    <td>
+                                        <form action='/customer/update' method='POST' style='display:flex; gap:8px; align-items:center;'>
+                                            <input type='hidden' name='reservationId' value='%d'>
+                                            <input type='date' name='checkIn' value='%s' required>
+                                            <button type='submit' class='btn btn-primary' style='width:auto; padding:8px 12px;'>Update</button>
+                                        </form>
+                                    </td>
+                                    <td>
+                                        <form action='/customer/update' method='POST' style='display:flex; gap:8px; align-items:center;'>
+                                            <input type='hidden' name='reservationId' value='%d'>
+                                            <input type='date' name='checkOut' value='%s' required>
+                                            <button type='submit' class='btn btn-primary' style='width:auto; padding:8px 12px;'>Update</button>
+                                        </form>
+                                    </td>
+                                    <td>
+                                        <form action='/cancel' method='POST'>
+                                            <input type='hidden' name='reservationId' value='%d'>
+                                            <button type='submit' class='btn-danger'>Cancel</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                                """
+                                .formatted(r.getId(), r.getId(), roomOptions, r.getId(), r.getCheckIn(), r.getId(), r.getCheckOut(), r.getId()));
+            }
+            bookingRows.append("</table>");
+        }
+
+        String dashboardHtml = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta charset='UTF-8'>
+                    <title>My Bookings</title>
+                    %s
+                </head>
+                <body>
+                    <div class='navbar'>
+                        <div class='navbar-brand'>🏨 C4K Hotel</div>
+                        <ul class='navbar-menu'>
+                            <li><a href='/'>Home</a></li>
+                            <li><a href='/customer'>My Bookings</a></li>
+                            <li><a href='/logout' style='color:#ef4444;'>Logout</a></li>
+                        </ul>
+                    </div>
+                    <div class='container'>
+                        <div class='card-section'>
+                            <h2>Welcome, %s</h2>
+                            <p><b>Username:</b> %s</p>
+                            <p><b>Email:</b> %s</p>
+                            <p><b>Phone:</b> %s</p>
+                        </div>
+                        <div class='card-section'>
+                            <h2>Your Reservations</h2>
+                            %s
+                        </div>
+                    </div>
+                </body>
+                </html>
+                """.formatted(getSharedStyles(), customer.getFullName(), customer.getUsername(), customer.getEmail(),
+                customer.getPhone(), bookingRows.toString());
+
+        sendResponse(exchange, 200, dashboardHtml);
+    }
+
+    private static void handleCustomerBookingUpdate(HttpExchange exchange) throws IOException {
+        Integer customerId = getLoggedInCustomerId(exchange);
+        if (customerId == null) {
+            redirect(exchange, "/login");
+            return;
+        }
+
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            redirect(exchange, "/customer");
+            return;
+        }
+
+        Map<String, String> params = parseFormData(exchange.getRequestBody());
+        try {
+            int reservationId = Integer.parseInt(params.getOrDefault("reservationId", "0"));
+            String checkIn = params.get("checkIn");
+            String checkOut = params.get("checkOut");
+            String newRoomValue = params.get("newRoomId");
+
+            Reservation updated = null;
+            if (newRoomValue != null && !newRoomValue.isBlank()) {
+                int newRoomId = Integer.parseInt(newRoomValue);
+                updated = hotelService.updateReservationRoom(customerId, reservationId, newRoomId);
+            }
+
+            if (checkIn != null && checkOut != null && !checkIn.isBlank() && !checkOut.isBlank()) {
+                updated = hotelService.updateReservationDates(customerId, reservationId, checkIn, checkOut);
+            }
+
+            if (updated == null) {
+                sendResponse(exchange, 400,
+                        "<h3>Unable to update booking. Please check reservation ownership, room availability, or dates.</h3><a href='/customer'>Back</a>");
+                return;
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+            sendResponse(exchange, 500, "<h3>Booking update error.</h3><a href='/customer'>Back</a>");
+            return;
+        }
+
+        redirect(exchange, "/customer");
+    }
+
     // 1. PUBLIC GUEST PORTAL
     private static void handleCustomerHome(HttpExchange exchange) throws IOException {
         List<Room> rooms;
         List<Reservation> reservations;
+        Customer currentCustomer = null;
         try {
             rooms = hotelService.getRooms();
             reservations = hotelService.getReservations();
+            Integer loggedInCustomerId = getLoggedInCustomerId(exchange);
+            if (loggedInCustomerId != null) {
+                currentCustomer = hotelService.getCustomer(loggedInCustomerId);
+            }
         } catch (Exception e) {
             sendResponse(exchange, 500, "<h3>Error connecting to RMI Server. Please start RmiServer.java first.</h3>");
             return;
@@ -189,6 +496,56 @@ public class HotelController {
             }
         }
 
+        String customerNavHtml = currentCustomer != null
+                ? """
+                        <li><a href='/'>Home</a></li>
+                        <li><a href='#lookup'>Find My Booking</a></li>
+                        <li><a href='#rooms'>Available Rooms</a></li>
+                        <li><a href='/customer'>My Account</a></li>
+                        <li><a href='/logout' style='color:#fca5a5;'>Logout</a></li>
+                        <li><a href='/admin' style='color:#60a5fa;'>Staff Login</a></li>
+                        """
+                : """
+                        <li><a href='/'>Home</a></li>
+                        <li><a href='#lookup'>Find My Booking</a></li>
+                        <li><a href='#rooms'>Available Rooms</a></li>
+                        <li><a href='/login' style='color:#93c5fd;'>Customer Login</a></li>
+                        <li><a href='/admin' style='color:#60a5fa;'>Staff Login</a></li>
+                        """;
+
+        String bookingSectionHtml = currentCustomer != null
+                ? """
+                        <div class='card-section' id='book'>
+                            <h2 style='text-align:center; margin-bottom:20px;'>Welcome, %s</h2>
+                            <p style='text-align:center; margin-bottom:18px; color:#475569;'>
+                                Logged in as <b>%s</b>. You can book your room below.
+                            </p>
+                            <form action='/reserve' method='POST' class='inline-form'>
+                                <div>
+                                    <label>Select Room</label>
+                                    <select name='roomId' id='roomIdSelect'>
+                                        %s
+                                    </select>
+                                </div>
+                                <div><label>Check-In Date</label><input type='date' name='checkIn' required></div>
+                                <div><label>Check-Out Date</label><input type='date' name='checkOut' required></div>
+                                <button type='submit' class='btn btn-primary' style='margin-top:10px;'>Confirm Booking</button>
+                            </form>
+                        </div>
+                        """.formatted(currentCustomer.getFullName(), currentCustomer.getUsername(), selectOptionsHtml.toString())
+                : """
+                        <div class='card-section' id='book'>
+                            <h2 style='text-align:center; margin-bottom:20px;'>Customer Reservation</h2>
+                            <p style='text-align:center; margin-bottom:18px; color:#475569;'>
+                                Please <a href='/login' style='color:#2563eb; font-weight:600;'>Login / Register</a> to book a room and manage your reservation details.
+                            </p>
+                            <div style='text-align:center; padding:20px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;'>
+                                <p style='margin-bottom:12px; color:#334155;'>You must be logged in before creating a reservation.</p>
+                                <a href='/login' class='btn btn-primary' style='display:inline-block; width:auto; text-decoration:none; padding:10px 20px;'>Go to Login</a>
+                            </div>
+                        </div>
+                        """;
+
         String fullPageHtml = """
                 <!DOCTYPE html>
                 <html>
@@ -201,11 +558,7 @@ public class HotelController {
                     <div class='navbar'>
                         <div class='navbar-brand'>🏨 C4K Hotel</div>
                         <ul class='navbar-menu'>
-                            <li><a href='/'>Home</a></li>
-                            <li><a href='#lookup'>Find My Booking</a></li>
-                            <li><a href='#rooms'>Available Rooms</a></li>
-                            <li><a href='#book'>Make Reservation</a></li>
-                            <li><a href='/admin' style='color:#60a5fa;'>Staff Login</a></li>
+                            %s
                         </ul>
                     </div>
 
@@ -224,17 +577,6 @@ public class HotelController {
 
                     <div class='container'>
 
-                        <!-- SECURE BOOKING SEARCH SECTION -->
-                        <div class='card-section' id='lookup'>
-                            <h2 style='text-align:center; margin-bottom:10px;'>Find Your Reservation</h2>
-                            <p style='text-align:center; color:#64748b; margin-bottom:20px;'>Enter your phone number, email address, or Reservation ID to look up your stay.</p>
-                            <form action='/' method='GET' style='display:flex; gap:10px; max-width:600px; margin:0 auto;'>
-                                <input type='text' name='search' placeholder='e.g., 09777826520 or 1002' required style='flex:1; padding:10px; border:1px solid #cbd5e1; border-radius:6px;'>
-                                <button type='submit' class='btn btn-primary' style='width:auto; padding:10px 25px;'>Search</button>
-                            </form>
-                        </div>
-
-                        <!-- SEARCH RESULTS PLACEHOLDER -->
                         %s
 
                         <h2 class='section-title' id='rooms'>Our 50 Rooms & Suites</h2>
@@ -242,31 +584,48 @@ public class HotelController {
                             %s
                         </div>
 
-                        <div class='card-section' id='book'>
-                            <h2 style='text-align:center; margin-bottom:20px;'>Guest Reservation</h2>
-                            <form action='/reserve' method='POST' class='inline-form'>
-                                <div><label>Full Name</label><input type='text' name='customerName' required placeholder='e.g., John Doe'></div>
-                                <div><label>Phone Number</label><input type='tel' name='phone' required placeholder='e.g., 09123456789'></div>
-                                <div><label>Email Address</label><input type='email' name='email' required placeholder='e.g., john@example.com'></div>
-                                <div>
-                                    <label>Select Room</label>
-                                    <select name='roomId' id='roomIdSelect'>
-                                        %s
-                                    </select>
-                                </div>
-                                <div><label>Check-In Date</label><input type='date' name='checkIn' required></div>
-                                <div><label>Check-Out Date</label><input type='date' name='checkOut' required></div>
-                                <button type='submit' class='btn btn-primary' style='margin-top:10px;'>Confirm Booking</button>
-                            </form>
-                        </div>
+                        %s
                     </div>
                 </body>
                 </html>
                 """
-                .formatted(getSharedStyles(), searchResultsHtml.toString(), roomGridHtml.toString(),
-                        selectOptionsHtml.toString());
+                .formatted(getSharedStyles(), customerNavHtml, searchResultsHtml.toString(), roomGridHtml.toString(),
+                        bookingSectionHtml);
 
         sendResponse(exchange, 200, fullPageHtml);
+    }
+
+    private static void handleReserve(HttpExchange exchange) throws IOException {
+        Integer customerId = getLoggedInCustomerId(exchange);
+        if (customerId == null) {
+            redirect(exchange, "/login");
+            return;
+        }
+
+        if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            Map<String, String> params = parseFormData(exchange.getRequestBody());
+            try {
+                Customer customer = hotelService.getCustomer(customerId);
+                if (customer == null) {
+                    redirect(exchange, "/login");
+                    return;
+                }
+
+                if (params.get("roomId") != null) {
+                    hotelService.makeReservation(
+                            customerId,
+                            customer.getFullName(),
+                            Integer.parseInt(params.get("roomId")),
+                            params.get("checkIn"),
+                            params.get("checkOut"));
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+                sendResponse(exchange, 500, "<h3>Unable to create reservation.</h3><a href='/customer'>Back</a>");
+                return;
+            }
+        }
+        redirect(exchange, "/customer");
     }
 
     // 2. ADMIN PANEL
@@ -278,15 +637,16 @@ public class HotelController {
 
         List<Room> rooms;
         List<Reservation> reservations;
+        List<Customer> customers;
         try {
             rooms = hotelService.getRooms();
             reservations = hotelService.getReservations();
+            customers = hotelService.getCustomers();
         } catch (Exception e) {
             sendResponse(exchange, 500, "<h3>Error connecting to RMI Server</h3>");
             return;
         }
 
-        // Handle Admin Search Parameter
         String query = exchange.getRequestURI().getQuery();
         String adminSearch = "";
         if (query != null && query.contains("search=")) {
@@ -294,11 +654,14 @@ public class HotelController {
                     .toLowerCase();
         }
 
-        // Filter active reservations for Admin
+        String ajaxMode = "";
+        if (query != null && query.contains("ajax=1")) {
+            ajaxMode = "ajax";
+        }
+
         List<Reservation> filteredReservations = new ArrayList<>();
         if (!adminSearch.isEmpty()) {
             for (Reservation res : reservations) {
-                // Admin can search by Res ID, Phone, Email, OR Guest Name
                 if (res.getCustomerName().toLowerCase().contains(adminSearch)
                         || String.valueOf(res.getId()).equals(adminSearch) || isReservationMatch(res, adminSearch)) {
                     filteredReservations.add(res);
@@ -324,14 +687,21 @@ public class HotelController {
                             <td>%s</td>
                             <td>%s</td>
                             <td>
-                                <form action='/cancel' method='POST' style='display:inline;'>
+                                <form action='/admin/change-room' method='POST' style='display:flex; gap:8px; align-items:center; flex-wrap:wrap;'>
+                                    <input type='hidden' name='reservationId' value='%d'>
+                                    <select name='roomId' style='padding:6px 10px; border:1px solid #cbd5e1; border-radius:6px;'>
+                                        %s
+                                    </select>
+                                    <button type='submit' class='btn btn-primary' style='width:auto; padding:6px 12px;'>Room Change</button>
+                                </form>
+                                <form action='/cancel' method='POST' style='display:inline; margin-top:8px;'>
                                     <input type='hidden' name='reservationId' value='%d'>
                                     <button type='submit' class='btn-danger'>Check-Out / Cancel</button>
                                 </form>
                             </td>
                         </tr>
                         """.formatted(res.getId(), res.getCustomerName(), res.getRoomId(), res.getCheckIn(),
-                        res.getCheckOut(), res.getId()));
+                        res.getCheckOut(), res.getId(), buildRoomOptionsHtml(rooms, res.getRoomId()), res.getId()));
             }
             reservationsTableHtml.append("</table>");
         }
@@ -351,6 +721,30 @@ public class HotelController {
                         <td>%s</td>
                     </tr>
                     """.formatted(r.getId(), r.getFloor(), r.getType(), (int) r.getPrice(), badgeHtml));
+        }
+
+        StringBuilder customerTableHtml = new StringBuilder();
+        if (customers.isEmpty()) {
+            customerTableHtml.append("<p style='color:#64748b; padding:20px 0;'>No registered customers yet.</p>");
+        } else {
+            customerTableHtml.append("<table><tr><th>ID</th><th>Name</th><th>Username</th><th>Phone</th><th>Email</th></tr>");
+            for (Customer customer : customers) {
+                customerTableHtml.append("""
+                        <tr>
+                            <td>%d</td>
+                            <td>%s</td>
+                            <td>%s</td>
+                            <td>%s</td>
+                            <td>%s</td>
+                        </tr>
+                        """.formatted(customer.getId(), customer.getFullName(), customer.getUsername(), customer.getPhone(), customer.getEmail()));
+            }
+            customerTableHtml.append("</table>");
+        }
+
+        if ("ajax".equals(ajaxMode)) {
+            sendResponse(exchange, 200, reservationsTableHtml.toString());
+            return;
         }
 
         String fullAdminHtml = """
@@ -374,14 +768,15 @@ public class HotelController {
                         <div class='card-section'>
                             <div style='display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:15px; margin-bottom:15px;'>
                                 <h2>Active Guest Bookings</h2>
-                                <!-- ADMIN SEARCH BAR -->
                                 <form action='/admin' method='GET' style='display:flex; gap:8px;'>
                                     <input type='text' name='search' value='%s' placeholder='Search by Name, Phone, Email, ID...' style='padding:8px 12px; border:1px solid #cbd5e1; border-radius:6px; width:260px;'>
                                     <button type='submit' class='btn btn-primary' style='width:auto; padding:8px 16px;'>Search</button>
                                     %s
                                 </form>
                             </div>
-                            %s
+                            <div id='adminBookingTable'>
+                                %s
+                            </div>
                         </div>
 
                         <div class='card-section'>
@@ -391,7 +786,25 @@ public class HotelController {
                                 %s
                             </table>
                         </div>
+
+                        <div class='card-section'>
+                            <h2>Registered Customers</h2>
+                            %s
+                        </div>
                     </div>
+
+                    <script>
+                        setInterval(function() {
+                            fetch('/admin?ajax=1')
+                                .then(function(response) { return response.text(); })
+                                .then(function(html) {
+                                    document.getElementById('adminBookingTable').innerHTML = html;
+                                })
+                                .catch(function(err) {
+                                    console.log('Admin refresh failed', err);
+                                });
+                        }, 3000);
+                    </script>
                 </body>
                 </html>
                 """
@@ -401,7 +814,8 @@ public class HotelController {
                         adminSearch.isEmpty() ? ""
                                 : "<a href='/admin' class='btn' style='background:#e2e8f0; color:#475569; padding:8px 12px; text-decoration:none; border-radius:6px;'>Clear</a>",
                         reservationsTableHtml.toString(),
-                        roomStatusTableHtml.toString());
+                        roomStatusTableHtml.toString(),
+                        customerTableHtml.toString());
 
         sendResponse(exchange, 200, fullAdminHtml);
     }
@@ -465,26 +879,6 @@ public class HotelController {
         sendResponse(exchange, 200, loginPageHtml);
     }
 
-    private static void handleReserve(HttpExchange exchange) throws IOException {
-        if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
-            Map<String, String> params = parseFormData(exchange.getRequestBody());
-            try {
-                if (params.get("roomId") != null) {
-                    String fullDetails = params.get("customerName") + " (Ph: " + params.get("phone") + " | "
-                            + params.get("email") + ")";
-                    hotelService.makeReservation(
-                            fullDetails,
-                            Integer.parseInt(params.get("roomId")),
-                            params.get("checkIn"),
-                            params.get("checkOut"));
-                }
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
-        redirect(exchange, "/");
-    }
-
     private static void handleCancel(HttpExchange exchange) throws IOException {
         if ("POST".equalsIgnoreCase(exchange.getRequestMethod())) {
             Map<String, String> params = parseFormData(exchange.getRequestBody());
@@ -496,6 +890,26 @@ public class HotelController {
                 e.printStackTrace();
             }
         }
+        redirect(exchange, "/admin");
+    }
+
+    private static void handleRoomChange(HttpExchange exchange) throws IOException {
+        if (!"POST".equalsIgnoreCase(exchange.getRequestMethod())) {
+            redirect(exchange, "/admin");
+            return;
+        }
+
+        Map<String, String> params = parseFormData(exchange.getRequestBody());
+        try {
+            int reservationId = Integer.parseInt(params.getOrDefault("reservationId", "0"));
+            int roomId = Integer.parseInt(params.getOrDefault("roomId", "0"));
+            if (reservationId > 0 && roomId > 0) {
+                hotelService.updateReservationRoom(-1, reservationId, roomId);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+
         redirect(exchange, "/admin");
     }
 
@@ -543,6 +957,25 @@ public class HotelController {
                     th { background: #f8fafc; color: #475569; font-weight: 600; }
                 </style>
                 """;
+    }
+
+    private static String buildRoomOptionsHtml(List<Room> rooms, int selectedRoomId) {
+        StringBuilder options = new StringBuilder();
+        for (Room room : rooms) {
+            String selected = room.getId() == selectedRoomId ? "selected" : "";
+            options.append("<option value='")
+                    .append(room.getId())
+                    .append("' ")
+                    .append(selected)
+                    .append(">Room ")
+                    .append(room.getId())
+                    .append(" (Floor ")
+                    .append(room.getFloor())
+                    .append(") - ")
+                    .append(room.getType())
+                    .append("</option>");
+        }
+        return options.toString();
     }
 
     private static Map<String, String> parseFormData(InputStream is) throws IOException {
